@@ -22,7 +22,7 @@ worker:
 	uv run arq app.workers.worker.WorkerSettings
 
 ui:
-	uv run streamlit run ui/app.py
+	uv run streamlit run ui/Home.py
 
 test:
 	uv run pytest tests/
