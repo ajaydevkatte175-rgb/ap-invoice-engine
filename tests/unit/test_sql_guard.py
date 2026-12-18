@@ -220,3 +220,18 @@ class TestRLSTenantContextEnforcement:
 
         second_call_sql = str(calls[1][0][0])
         assert f"invoices.tenant_id = '{TEST_TENANT_ID}'" in second_call_sql
+
+
+class TestTenantFilterCannotBeWidened:
+    """A tenant_id condition written by the model must not stop our own filter being added."""
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT COUNT(*) FROM invoices WHERE tenant_id IS NOT NULL",
+            f"SELECT * FROM invoices WHERE tenant_id = '{TEST_TENANT_ID}' OR 1 = 1",
+        ],
+    )
+    def test_own_tenant_filter_is_always_added(self, sql: str):
+        sanitized = validate_and_sanitize_sql(sql, TEST_TENANT_ID)
+        assert f"invoices.tenant_id = '{TEST_TENANT_ID}'" in sanitized

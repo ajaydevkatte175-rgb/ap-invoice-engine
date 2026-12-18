@@ -186,12 +186,10 @@ def validate_and_sanitize_sql(
             continue
 
         where_node = select_node.args.get("where")
-        has_tenant = False
 
         if where_node:
             for col in where_node.find_all(exp.Column):
                 if col.name.lower() == "tenant_id":
-                    has_tenant = True
                     # Check for explicit literal comparison to other tenants
                     parent = col.parent
                     if isinstance(parent, exp.EQ):
@@ -204,21 +202,21 @@ def validate_and_sanitize_sql(
                                 f"Cross-tenant access attempted: filter {other_side.this} does not match authorized tenant {tenant_uuid_str}."
                             )
 
-        # Inject tenant_id filter if absent on physical tenant tables
-        if not has_tenant:
-            target_table = None
-            for tbl in local_tables:
-                if tbl.name.lower() in TENANT_FILTERABLE_TABLES:
-                    target_table = tbl
-                    break
+        # Always AND our own tenant filter onto the query. Any tenant_id condition the
+        # model wrote (e.g. `tenant_id IS NOT NULL`, or `... OR 1=1`) can't widen it.
+        target_table = None
+        for tbl in local_tables:
+            if tbl.name.lower() in TENANT_FILTERABLE_TABLES:
+                target_table = tbl
+                break
 
-            if target_table:
-                qualifier = target_table.alias or target_table.name
-                tenant_condition = exp.EQ(
-                    this=exp.column("tenant_id", table=qualifier),
-                    expression=exp.Literal.string(tenant_uuid_str),
-                )
-                select_node.where(tenant_condition, copy=False)
+        if target_table:
+            qualifier = target_table.alias or target_table.name
+            tenant_condition = exp.EQ(
+                this=exp.column("tenant_id", table=qualifier),
+                expression=exp.Literal.string(tenant_uuid_str),
+            )
+            select_node.where(tenant_condition, copy=False)
 
     # Rule: LIMIT capping / injection
     limit_node = ast.args.get("limit")
