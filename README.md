@@ -91,7 +91,7 @@ back to `claude-haiku-5-5`; see `ai.yaml`).
 ## Tests and checks
 
 ```bash
-uv run pytest -q                 # 112 tests, no API key needed (the LLM provider is mocked)
+uv run pytest -q                 # 114 tests, no API key needed (the LLM provider is mocked)
 uv run ruff check . && uv run ruff format --check .
 uv run python -m scripts.run_eval --limit 10   # writes docs/evaluation.md
 ```
@@ -104,7 +104,7 @@ the 401 for a missing key.
 
 On a fresh clone, with no `.env` and no API key:
 
-- `pytest`: 112 passed. `ruff check` and `ruff format --check`: clean.
+- `pytest`: 114 passed. `ruff check` and `ruff format --check`: clean.
 - `alembic upgrade head` on Postgres 16.2: 14 tables, RLS enabled on all 14;
   `downgrade base` then `upgrade head` again works.
 - Seeded 25 invoices (the seed script adds 2 deliberate duplicates, so 27 in total);
