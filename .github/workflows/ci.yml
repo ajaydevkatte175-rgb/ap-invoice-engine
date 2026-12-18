@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Lint
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Unit tests (no API key)
+        run: uv run pytest -q
+
+  smoke:
+    # Migrate a real Postgres, seed it, start the API and hit a few endpoints.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: devpassword
+          POSTGRES_DB: invoicedb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d invoicedb"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGPASSWORD: devpassword
+      API_KEY: ci_api_key
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Create read-only role and run migrations
+        run: |
+          psql -h localhost -U postgres -d invoicedb -f scripts/init_db.sql
+          uv run alembic upgrade head
+          psql -h localhost -U postgres -d invoicedb -f scripts/create_readonly_role.sql
+      - name: Seed demo data
+        run: uv run python -m scripts.seed --invoices 25
+      - name: Start API and check endpoints
+        run: |
+          uv run uvicorn app.main:app --port 8000 &
+          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+          curl -sf localhost:8000/health | grep '"database":"connected"'
+          curl -sf localhost:8000/insights/summary -H "X-API-Key: $API_KEY" | grep '"total_invoices":27'
+          # another tenant must not see the seeded rows
+          curl -sf localhost:8000/insights/summary -H "X-API-Key: $API_KEY" \
+            -H "X-Tenant-ID: 11111111-1111-1111-1111-111111111111" | grep '"total_invoices":0'
+          # no key -> 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/insights/summary)" = "401"
