@@ -40,7 +40,7 @@ class MockProvider(BaseLLMProvider):
 
         return LLMResponse(
             text="Mock success response",
-            model=request.model or "claude-3-5-sonnet-20241022",
+            model=request.model or "claude-sonnet-5-5",
             usage=TokenUsage(prompt_tokens=100, completion_tokens=50),
             cost_usd=Decimal("0.001050"),
             duration_ms=120,
@@ -50,21 +50,21 @@ class MockProvider(BaseLLMProvider):
 @pytest.fixture
 def mock_config() -> AIConfig:
     return AIConfig(
-        default_model="claude-3-5-sonnet-20241022",
+        default_model="claude-sonnet-5-5",
         fallback_chain=[
-            "claude-3-5-sonnet-20241022",
-            "claude-3-5-haiku-20241022",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
         ],
         models={
-            "claude-3-5-sonnet-20241022": ModelSpec(
+            "claude-sonnet-5-5": ModelSpec(
                 provider="anthropic",
-                input_price_per_million=Decimal("3.00"),
-                output_price_per_million=Decimal("15.00"),
+                input_price_per_million=Decimal("2.00"),
+                output_price_per_million=Decimal("10.00"),
             ),
-            "claude-3-5-haiku-20241022": ModelSpec(
+            "claude-haiku-5-5": ModelSpec(
                 provider="anthropic",
-                input_price_per_million=Decimal("0.80"),
-                output_price_per_million=Decimal("4.00"),
+                input_price_per_million=Decimal("0.10"),
+                output_price_per_million=Decimal("0.50"),
             ),
         },
         retry=RetrySettings(
@@ -86,10 +86,10 @@ async def test_anthropic_client_has_zero_max_retries():
 @pytest.mark.asyncio
 async def test_cost_calculation_uses_decimal():
     """NON-NEGOTIABLE RULE: Money is Decimal in Python, NEVER float."""
-    cost = calculate_cost("claude-3-5-sonnet-20241022", prompt_tokens=1000, completion_tokens=500)
+    cost = calculate_cost("claude-sonnet-5-5", prompt_tokens=1000, completion_tokens=500)
     assert isinstance(cost, Decimal)
-    # (1000/1M * 3.00) + (500/1M * 15.00) = 0.003 + 0.0075 = 0.010500
-    assert cost == Decimal("0.010500")
+    # (1000/1M * 2.00) + (500/1M * 10.00) = 0.002 + 0.005 = 0.007000
+    assert cost == Decimal("0.007000")
 
 
 @pytest.mark.asyncio
@@ -126,7 +126,7 @@ async def test_router_retries_transient_error(mock_config: AIConfig):
         RateLimitError(message="Rate limit exceeded", status_code=429),
         LLMResponse(
             text="Recovered response",
-            model="claude-3-5-sonnet-20241022",
+            model="claude-sonnet-5-5",
             usage=TokenUsage(prompt_tokens=50, completion_tokens=20),
             cost_usd=Decimal("0.000450"),
         ),
@@ -162,7 +162,7 @@ async def test_router_failover_chain(mock_config: AIConfig):
         ModelUnavailableError("Sonnet down 3rd", status_code=500),
         LLMResponse(
             text="Haiku fallback succeeded",
-            model="claude-3-5-haiku-20241022",
+            model="claude-haiku-5-5",
             usage=TokenUsage(prompt_tokens=50, completion_tokens=20),
             cost_usd=Decimal("0.000120"),
         ),
@@ -182,7 +182,7 @@ async def test_router_failover_chain(mock_config: AIConfig):
     response = await router.execute(request)
 
     assert response.text == "Haiku fallback succeeded"
-    assert response.model == "claude-3-5-haiku-20241022"
+    assert response.model == "claude-haiku-5-5"
     # 3 failures on Sonnet, 1 success on Haiku
     assert ledger_mock.record_failure.call_count == 3
     assert ledger_mock.record_success.call_count == 1

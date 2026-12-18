@@ -63,7 +63,7 @@ async def test_structured_extraction_success_first_attempt():
 
     router_mock.execute.return_value = LLMResponse(
         text=f"```json\n{json.dumps(valid_invoice_payload)}\n```",
-        model="claude-3-5-sonnet-20241022",
+        model="claude-sonnet-5-5",
         usage=TokenUsage(prompt_tokens=200, completion_tokens=80),
         cost_usd=Decimal("0.001800"),
     )
@@ -104,13 +104,13 @@ async def test_bounded_repair_loop_succeeds_on_second_attempt():
     router_mock.execute.side_effect = [
         LLMResponse(
             text='{"vendor_name": "Beta Logistics", "invoice_number": "INV-999", "total_amount": ',
-            model="claude-3-5-sonnet-20241022",
+            model="claude-sonnet-5-5",
             usage=TokenUsage(prompt_tokens=150, completion_tokens=30),
             cost_usd=Decimal("0.000900"),
         ),
         LLMResponse(
             text=json.dumps(valid_payload),
-            model="claude-3-5-sonnet-20241022",
+            model="claude-sonnet-5-5",
             usage=TokenUsage(prompt_tokens=180, completion_tokens=40),
             cost_usd=Decimal("0.001140"),
         ),
@@ -143,7 +143,7 @@ async def test_bounded_repair_loop_strictly_bounded_at_max_2_repairs():
     # 3 consecutive invalid outputs (Initial attempt + 2 repair attempts)
     router_mock.execute.return_value = LLMResponse(
         text="Sorry, I could not parse this invoice properly.",
-        model="claude-3-5-sonnet-20241022",
+        model="claude-sonnet-5-5",
         usage=TokenUsage(prompt_tokens=100, completion_tokens=20),
         cost_usd=Decimal("0.000600"),
     )

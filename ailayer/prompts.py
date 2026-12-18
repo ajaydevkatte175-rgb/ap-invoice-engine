@@ -16,7 +16,6 @@ class PromptTemplate(BaseModel):
     version: int
     description: str = ""
     model: str | None = None
-    temperature: float = 0.0
     max_tokens: int = 4096
     system_prompt: str = ""
     user_prompt_template: str = ""
@@ -107,7 +106,6 @@ class PromptLoader:
         version = int(frontmatter.get("version", default_version))
         description = frontmatter.get("description", "")
         model = frontmatter.get("model")
-        temperature = float(frontmatter.get("temperature", 0.0))
         max_tokens = int(frontmatter.get("max_tokens", 4096))
         system_prompt = frontmatter.get("system", "")
 
@@ -137,7 +135,6 @@ class PromptLoader:
             version=version,
             description=description,
             model=model,
-            temperature=temperature,
             max_tokens=max_tokens,
             system_prompt=system_prompt,
             user_prompt_template=user_prompt_template,

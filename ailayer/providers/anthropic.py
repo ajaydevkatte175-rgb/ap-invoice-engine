@@ -80,7 +80,6 @@ class AnthropicProvider(BaseLLMProvider):
                 "model": model_name,
                 "messages": formatted_messages,
                 "max_tokens": request.max_tokens,
-                "temperature": request.temperature,
             }
             if request.system:
                 kwargs["system"] = request.system

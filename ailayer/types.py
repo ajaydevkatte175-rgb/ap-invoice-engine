@@ -37,7 +37,6 @@ class LLMRequest(BaseModel):
     system: str | None = None
     model: str | None = None
     max_tokens: int = 4096
-    temperature: float = 0.0
     call_type: str = "general"
     tenant_id: uuid.UUID | None = None
 

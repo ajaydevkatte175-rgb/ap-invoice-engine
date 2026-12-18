@@ -43,13 +43,9 @@ class StructuredSettings(BaseModel):
 class AIConfig(BaseModel):
     """Top-level configuration loaded from ai.yaml."""
 
-    default_model: str = "claude-3-5-sonnet-20241022"
+    default_model: str = "claude-sonnet-5-5"
     fallback_chain: list[str] = Field(
-        default_factory=lambda: [
-            "claude-3-5-sonnet-20241022",
-            "claude-3-5-haiku-20241022",
-            "claude-3-haiku-20240307",
-        ]
+        default_factory=lambda: ["claude-sonnet-5-5", "claude-haiku-5-5"]
     )
     models: dict[str, ModelSpec] = Field(default_factory=dict)
     retry: RetrySettings = Field(default_factory=RetrySettings)
