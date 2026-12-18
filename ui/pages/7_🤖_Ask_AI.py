@@ -42,7 +42,7 @@ with q_cols[2]:
     if st.button("📈 Any unit price increases?", use_container_width=True):
         suggested_q = "Show me items with unit price drift across multiple invoices."
 with q_cols[3]:
-    if st.button("🎯 Average extraction accuracy?", use_container_width=True):
+    if st.button("🎯 Average extraction confidence?", use_container_width=True):
         suggested_q = (
             "What is our average extraction confidence score across all processed documents?"
         )

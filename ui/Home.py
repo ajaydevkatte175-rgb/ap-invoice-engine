@@ -18,9 +18,7 @@ client = APIClient()
 col_header, col_status = st.columns([3, 1])
 with col_header:
     st.title("🧾 AP Invoice Engine")
-    st.caption(
-        "Autonomous Accounts Payable Extraction, Deterministic Validation & Outbound Invoicing"
-    )
+    st.caption("Invoice extraction, deterministic validation and outbound invoicing")
 
 with col_status:
     health = client.check_health()
@@ -73,7 +71,7 @@ with m4:
 with m5:
     avg_conf = ap_stats.get("avg_extraction_confidence", 0.0)
     st.metric(
-        label="Avg Extraction Accuracy",
+        label="Avg Extraction Confidence",
         value=f"{float(avg_conf) * 100:.1f}%",
         help="Mean field-level extraction confidence score",
     )
@@ -88,7 +86,7 @@ with c1:
         """
         <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin-bottom: 20px; background: #ffffff;">
             <h3 style="margin-top:0;">📸 Scan & Upload</h3>
-            <p style="color: #64748b;">Capture invoices via phone camera or upload PDFs/images for automated multimodal extraction.</p>
+            <p style="color: #64748b;">Upload invoice PDFs. Text-based PDFs are extracted automatically; photos are stored for manual review.</p>
         </div>
         """,
         unsafe_allow_html=True,

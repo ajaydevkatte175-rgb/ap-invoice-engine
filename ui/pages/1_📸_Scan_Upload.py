@@ -11,7 +11,7 @@ st.set_page_config(page_title="Scan & Upload | AP Invoice Engine", page_icon="ðŸ
 
 st.title("ðŸ“¸ Scan & Upload Invoice")
 st.markdown(
-    "Capture physical invoices via webcam/mobile camera or upload existing PDF, PNG, JPG, or TIFF documents."
+    "Upload a PDF, PNG, JPG or TIFF, or take a photo. Only the PDF text layer is extracted for now; images are stored and routed to review."
 )
 
 client = APIClient()
