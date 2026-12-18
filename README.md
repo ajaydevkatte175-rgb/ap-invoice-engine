@@ -92,11 +92,12 @@ back to `claude-haiku-5-5`; see `ai.yaml`).
 
 ```bash
 uv run pytest -q                 # 114 tests, no API key needed (the LLM provider is mocked)
+                                 # the 3 numbering tests need Postgres running (docker compose up -d)
 uv run ruff check . && uv run ruff format --check .
 uv run python -m scripts.run_eval --limit 10   # writes docs/evaluation.md
 ```
 
-CI runs lint and tests, plus a smoke job that migrates a real Postgres 16, seeds it,
+CI runs lint and the tests against a Postgres service, plus a smoke job that migrates a real Postgres 16, seeds it,
 starts the API and checks `/health`, a tenant-scoped summary, cross-tenant isolation and
 the 401 for a missing key.
 
@@ -104,7 +105,7 @@ the 401 for a missing key.
 
 On a fresh clone, with no `.env` and no API key:
 
-- `pytest`: 114 passed. `ruff check` and `ruff format --check`: clean.
+- `pytest` against a local Postgres 16: 114 passed. `ruff check` and `ruff format --check`: clean.
 - `alembic upgrade head` on Postgres 16.2: 14 tables, RLS enabled on all 14;
   `downgrade base` then `upgrade head` again works.
 - Seeded 25 invoices (the seed script adds 2 deliberate duplicates, so 27 in total);

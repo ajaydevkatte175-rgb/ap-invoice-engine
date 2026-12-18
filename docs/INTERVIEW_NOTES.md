@@ -60,8 +60,8 @@ always ANDed on, and `LIMIT` is added or capped at 200.
 the read-only engine with the tenant set, call 2 explains only those rows. Without a key it
 uses keyword-matched SQL templates and a template explanation.
 
-**`app/services/issuing/`**: `numbering.py` locks the tenant's counter row `FOR UPDATE`,
-increments it and formats the number; `totals.py` does all outbound math in `Decimal` with
+**`app/services/issuing/`**: `numbering.py` makes sure the tenant's counter row exists
+(`INSERT ... ON CONFLICT DO NOTHING`), locks it `FOR UPDATE`, increments it and formats the number; `totals.py` does all outbound math in `Decimal` with
 `ROUND_HALF_UP`; `draft_from_text.py` lets the model fill fields from a sentence and then
 throws away any totals it suggested; `pdf.py` renders an A4 PDF with reportlab.
 
@@ -95,6 +95,11 @@ Good stories for "tell me about a bug":
    no `tenant_id` column appeared in the WHERE clause, so `tenant_id IS NOT NULL` or
    `tenant_id = '<mine>' OR 1=1` skipped it. RLS caught it anyway; the guard now always ANDs
    the caller's tenant on, with a regression test.
+8. **A flaky concurrency test was a real race.** `test_concurrent_invoice_numbering_gapless`
+   failed about 3 runs in 8: on a tenant's first invoice, ten requests found no counter row,
+   all tried to insert it, and the unique constraint rejected the rest. Fixed with
+   `INSERT ... ON CONFLICT DO NOTHING` before the lock; 8 of 8 runs pass now. Those tests also
+   need a real Postgres, so CI's test job now has a Postgres service.
 
 ## Likely questions
 
@@ -114,11 +119,10 @@ No, and I say so in the README. The app connects as the table owner, and owners 
 unless the table has `FORCE ROW LEVEL SECURITY`. The fix is a separate non-owner app role.
 
 **What happens if two requests issue an invoice at the same time?**
-Both try to lock the same counter row; the second waits until the first commits, then sees
-the incremented value. Edge case: the very first invoice for a tenant has no row to lock, so
-two concurrent "first" requests could both try to insert. The unique constraint on
-`(tenant_id, series)` makes one fail rather than duplicate; seeding the counter row when the
-tenant is created would avoid the error.
+Both lock the same counter row with `SELECT ... FOR UPDATE`; the second waits until the
+first commits, then sees the incremented value. The tricky case is a tenant's very first
+invoice: there is no row to lock yet. The code first runs `INSERT ... ON CONFLICT DO NOTHING`
+so the row always exists, then locks it. (It used to select-then-insert, which raced; see bug 8.)
 
 **How do you test LLM code without paying for calls?**
 The provider is behind an interface, and tests pass a mock provider that returns canned
