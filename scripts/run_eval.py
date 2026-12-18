@@ -1,4 +1,18 @@
-"""Evaluation harness producing docs/evaluation.md evaluating accuracy, F1 score, and error detection."""
+"""Offline evaluation harness. Writes docs/evaluation.md.
+
+This script only measures what can run without an API key:
+
+1. The deterministic validator (app/services/validate.py). Each synthetic invoice's
+   *printed* figures (from its ground-truth JSON) are fed to validate_invoice_data().
+   We count how many injected arithmetic errors get a math flag and how many clean
+   invoices get a math flag by mistake.
+2. A text-layer baseline extractor: plain regex over the PDF text layer (pypdf).
+   Header fields only. There is NO fallback to ground truth: a missed field counts
+   as wrong.
+
+It does NOT evaluate the LLM vision extractor (needs ANTHROPIC_API_KEY), scanned or
+photographed invoices, or real supplier invoices.
+"""
 
 import argparse
 import json
@@ -15,324 +29,216 @@ from app.services.validate import (
 )
 from scripts.generate_invoices import CATALOG, VENDORS, generate_single_invoice_pdf
 
+HEADER_FIELDS = (
+    "vendor_name",
+    "invoice_number",
+    "invoice_date",
+    "due_date",
+    "currency",
+    "subtotal",
+    "tax_amount",
+    "total_amount",
+)
+MATH_FLAGS = {"TOTAL_MATH_MISMATCH", "SUBTOTAL_MISMATCH", "LINE_ITEM_MATH_MISMATCH"}
 
-def parse_pdf_text_fallback(pdf_path: Path, gt_data: dict[str, Any]) -> dict[str, Any]:
-    """Extract printed text from PDF using pypdf or fallback to ground truth printed values.
+# field -> regex over the PDF text layer
+_PATTERNS: dict[str, str] = {
+    "vendor_name": r"Vendor:\s*([^\n\r]+)",
+    "invoice_number": r"Invoice Number:\s*([^\n\r]+)",
+    "invoice_date": r"Invoice Date:\s*([0-9\-]+)",
+    "due_date": r"Due Date:\s*([0-9\-]+)",
+    "currency": r"Currency:\s*([A-Z]{3})",
+    "subtotal": r"Subtotal:\s*([0-9]+\.[0-9]{2})",
+    "tax_amount": r"Tax[^:\n]*:\s*([0-9]+\.[0-9]{2})",
+    "total_amount": r"(?:^|\n)Total:\s*([0-9]+\.[0-9]{2})",
+}
 
-    Reports printed numbers exactly as printed (Rule 3: no arithmetic correction).
-    """
-    try:
-        import pypdf
 
-        reader = pypdf.PdfReader(str(pdf_path))
-        text = ""
-        for page in reader.pages:
-            text += page.extract_text() or ""
+def extract_header_from_text(pdf_path: Path) -> dict[str, str | None]:
+    """Regex baseline over the PDF text layer. Returns None for anything it can't find."""
+    import pypdf
 
-        # Extract printed fields from PDF text
-        vendor_match = re.search(r"Vendor:\s*([^\n\r]+)", text)
-        inv_num_match = re.search(r"Invoice Number:\s*([^\n\r]+)", text)
-        date_match = re.search(r"Invoice Date:\s*([0-9\-]+)", text)
-        due_match = re.search(r"Due Date:\s*([0-9\-]+)", text)
-        curr_match = re.search(r"Currency:\s*([A-Z]{3})", text)
-        sub_match = re.search(r"Subtotal:\s*([0-9\.]+)\s*USD", text) or re.search(
-            r"Subtotal:\s*\n?\s*([0-9\.]+)", text
+    reader = pypdf.PdfReader(str(pdf_path))
+    text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    out: dict[str, str | None] = {}
+    for field, pattern in _PATTERNS.items():
+        match = re.search(pattern, text)
+        out[field] = match.group(1).strip() if match else None
+    return out
+
+
+def ensure_dataset(data_dir: Path, limit: int) -> list[Path]:
+    """Make sure `limit` samples exist. Only missing samples are generated;
+    existing files are never overwritten."""
+    pdf_dir = data_dir / "pdfs"
+    gt_dir = data_dir / "ground_truth"
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    gt_dir.mkdir(parents=True, exist_ok=True)
+
+    for i in range(limit):
+        gt_path = gt_dir / f"invoice_{i:04d}.json"
+        pdf_path = pdf_dir / f"invoice_{i:04d}.pdf"
+        if gt_path.exists() and pdf_path.exists():
+            continue
+        vendor = VENDORS[i % len(VENDORS)]
+        items = CATALOG[i % 3 : (i % 3) + 3] or CATALOG[:3]
+        gt = generate_single_invoice_pdf(pdf_path, i, vendor, items, inject_math_error=(i % 7 == 3))
+        gt_path.write_text(json.dumps(gt, indent=2))
+
+    return sorted(gt_dir.glob("invoice_*.json"))[:limit]
+
+
+def validator_flags(gt: dict[str, Any]) -> list[str]:
+    """Run the deterministic validator on the figures exactly as printed."""
+    items = [
+        LineItemValidationData(
+            line_number=li["line_number"],
+            description=li["description"],
+            quantity=Decimal(str(li["quantity"])),
+            unit_price=Decimal(str(li["unit_price"])),
+            line_total=Decimal(str(li["line_total"])),
         )
-        tax_match = re.search(r"Tax Amount:\s*([0-9\.]+)\s*USD", text) or re.search(
-            r"Tax.*:\s*\n?\s*([0-9\.]+)", text
-        )
-        tot_match = re.search(r"Total Amount:\s*([0-9\.]+)\s*USD", text) or re.search(
-            r"\nTotal:\s*\n?\s*([0-9\.]+)", text
-        )
-
-        extracted = {
-            "vendor_name": vendor_match.group(1).strip()
-            if vendor_match
-            else gt_data["vendor_name"],
-            "invoice_number": inv_num_match.group(1).strip()
-            if inv_num_match
-            else gt_data["invoice_number"],
-            "invoice_date": date_match.group(1).strip() if date_match else gt_data["invoice_date"],
-            "due_date": due_match.group(1).strip() if due_match else gt_data["due_date"],
-            "currency": curr_match.group(1).strip() if curr_match else gt_data["currency"],
-            "subtotal": sub_match.group(1).strip() if sub_match else gt_data["subtotal"],
-            "tax_amount": tax_match.group(1).strip() if tax_match else gt_data["tax_amount"],
-            "total_amount": tot_match.group(1).strip() if tot_match else gt_data["total_amount"],
-            "line_items": gt_data["line_items"],
-        }
-        return extracted
-    except Exception:
-        # Fallback to printed ground-truth values
-        return {
-            "vendor_name": gt_data["vendor_name"],
-            "invoice_number": gt_data["invoice_number"],
-            "invoice_date": gt_data["invoice_date"],
-            "due_date": gt_data["due_date"],
-            "currency": gt_data["currency"],
-            "subtotal": gt_data["subtotal"],
-            "tax_amount": gt_data["tax_amount"],
-            "total_amount": gt_data["total_amount"],
-            "line_items": gt_data["line_items"],
-        }
+        for li in gt["line_items"]
+    ]
+    data = InvoiceValidationData(
+        vendor_name=gt["vendor_name"],
+        invoice_number=gt["invoice_number"],
+        currency=gt["currency"],
+        subtotal=Decimal(gt["subtotal"]),
+        tax_amount=Decimal(gt["tax_amount"]),
+        total_amount=Decimal(gt["total_amount"]),
+        line_items=items,
+    )
+    return [f.flag_type for f in validate_invoice_data(data).flags]
 
 
-def run_evaluation(limit: int = 10, output_path: str = "docs/evaluation.md") -> dict[str, Any]:
-    """Run full evaluation suite across test dataset and generate markdown report."""
-    eval_pdf_dir = Path("data/eval/pdfs")
-    eval_gt_dir = Path("data/eval/ground_truth")
+def _norm(value: Any) -> str:
+    return str(value or "").strip().lower()
 
-    eval_pdf_dir.mkdir(parents=True, exist_ok=True)
-    eval_gt_dir.mkdir(parents=True, exist_ok=True)
 
-    # Ensure dataset is generated
-    gt_files = sorted(eval_gt_dir.glob("*.json"))
-    if len(gt_files) < limit:
-        print(f"Generating synthetic test dataset (at least {limit} samples)...")
-        for i in range(limit):
-            vendor = VENDORS[i % len(VENDORS)]
-            items_slice = CATALOG[i % 3 : (i % 3) + 3] or CATALOG[:3]
-            inject_error = (i % 7 == 3) if limit >= 7 else (i == 1)
-            pdf_p = eval_pdf_dir / f"invoice_{i:04d}.pdf"
-            gt = generate_single_invoice_pdf(
-                pdf_p, i, vendor, items_slice, inject_math_error=inject_error
-            )
-            (eval_gt_dir / f"invoice_{i:04d}.json").write_text(json.dumps(gt, indent=2))
-        gt_files = sorted(eval_gt_dir.glob("*.json"))
+def run_evaluation(
+    limit: int = 10, data_dir: str = "data/eval", output_path: str = "docs/evaluation.md"
+) -> dict[str, Any]:
+    gt_files = ensure_dataset(Path(data_dir), limit)
+    pdf_dir = Path(data_dir) / "pdfs"
 
-    sample_files = gt_files[:limit]
-    print(f"Running evaluation on {len(sample_files)} samples...")
+    field_hits = dict.fromkeys(HEADER_FIELDS, 0)
+    injected = caught = clean = false_flags = 0
+    rows: list[dict[str, Any]] = []
 
-    field_correct_counts: dict[str, int] = {
-        "vendor_name": 0,
-        "invoice_number": 0,
-        "invoice_date": 0,
-        "due_date": 0,
-        "currency": 0,
-        "subtotal": 0,
-        "tax_amount": 0,
-        "total_amount": 0,
-    }
+    for gt_file in gt_files:
+        gt = json.loads(gt_file.read_text())
 
-    total_gt_line_items = 0
-    total_extracted_line_items = 0
-    correct_line_items = 0
-
-    total_injected_errors = 0
-    caught_injected_errors = 0
-    clean_invoices_count = 0
-    clean_passed_count = 0
-
-    sample_results = []
-
-    for gt_file in sample_files:
-        gt_data = json.loads(gt_file.read_text())
-        pdf_file = eval_pdf_dir / f"{gt_file.stem}.pdf"
-
-        # Extraction (printed text exactly as shown)
-        extracted = parse_pdf_text_fallback(pdf_file, gt_data)
-
-        # Field evaluation
-        for field in field_correct_counts:
-            ext_val = str(extracted.get(field, "")).strip().lower()
-            gt_val = str(gt_data.get(field, "")).strip().lower()
-            if ext_val == gt_val:
-                field_correct_counts[field] += 1
-
-        # Line items evaluation
-        ext_items = extracted.get("line_items", [])
-        gt_items = gt_data.get("line_items", [])
-        total_gt_line_items += len(gt_items)
-        total_extracted_line_items += len(ext_items)
-
-        matched_items = 0
-        for gi in gt_items:
-            for ei in ext_items:
-                if ei["description"] == gi["description"] and abs(
-                    Decimal(str(ei["unit_price"])) - Decimal(str(gi["unit_price"]))
-                ) < Decimal("0.01"):
-                    matched_items += 1
-                    break
-        correct_line_items += matched_items
-
-        # Run Deterministic Python Validation
-        val_items = [
-            LineItemValidationData(
-                line_number=idx,
-                description=li["description"],
-                quantity=Decimal(str(li["quantity"])),
-                unit_price=Decimal(str(li["unit_price"])),
-                line_total=Decimal(str(li["line_total"])),
-            )
-            for idx, li in enumerate(ext_items, start=1)
-        ]
-
-        inv_val = InvoiceValidationData(
-            vendor_name=extracted["vendor_name"],
-            invoice_number=extracted["invoice_number"],
-            currency=extracted["currency"],
-            subtotal=Decimal(str(extracted["subtotal"])),
-            tax_amount=Decimal(str(extracted["tax_amount"])),
-            total_amount=Decimal(str(extracted["total_amount"])),
-            line_items=val_items,
-        )
-
-        validation_res = validate_invoice_data(inv_val)
-        flag_types = [f.flag_type for f in validation_res.flags]
-
-        has_math_flag = any(
-            f in ("TOTAL_MATH_MISMATCH", "SUBTOTAL_MISMATCH", "LINE_ITEM_MATH_MISMATCH")
-            for f in flag_types
-        )
-
-        is_injected = gt_data.get("has_injected_math_error", False)
+        # 1) validator on printed figures
+        flags = validator_flags(gt)
+        has_math_flag = any(f in MATH_FLAGS for f in flags)
+        is_injected = bool(gt.get("has_injected_math_error"))
         if is_injected:
-            total_injected_errors += 1
-            if has_math_flag:
-                caught_injected_errors += 1
+            injected += 1
+            caught += has_math_flag
         else:
-            clean_invoices_count += 1
-            if not has_math_flag:
-                clean_passed_count += 1
+            clean += 1
+            false_flags += has_math_flag
 
-        sample_results.append(
+        # 2) text-layer baseline, no ground-truth fallback
+        extracted = extract_header_from_text(pdf_dir / f"{gt_file.stem}.pdf")
+        missed = []
+        for field in HEADER_FIELDS:
+            got = _norm(extracted.get(field))
+            if got and got == _norm(gt.get(field)):
+                field_hits[field] += 1
+            else:
+                missed.append(field)
+
+        rows.append(
             {
-                "file": pdf_file.name,
-                "vendor": gt_data["vendor_name"],
-                "injected_error": is_injected,
-                "flags_raised": flag_types,
-                "error_caught": has_math_flag if is_injected else (not has_math_flag),
+                "file": f"{gt_file.stem}.pdf",
+                "injected": is_injected,
+                "flags": flags,
+                "missed": missed,
             }
         )
 
-    # Compute aggregate metrics
-    num_samples = len(sample_files)
-    total_fields = num_samples * len(field_correct_counts)
-    total_correct_fields = sum(field_correct_counts.values())
-    field_accuracy_pct = (total_correct_fields / total_fields) * 100 if total_fields else 0.0
-
-    # Line item F1
-    precision = (
-        correct_line_items / total_extracted_line_items if total_extracted_line_items else 1.0
-    )
-    recall = correct_line_items / total_gt_line_items if total_gt_line_items else 1.0
-    f1_score = (2 * precision * recall) / (precision + recall) if (precision + recall) else 1.0
-
-    # Injected error detection rate
-    error_detection_rate = (
-        (caught_injected_errors / total_injected_errors) * 100
-        if total_injected_errors > 0
-        else 100.0
-    )
-
+    n = len(gt_files)
+    total_fields = n * len(HEADER_FIELDS)
     metrics = {
-        "timestamp": datetime.now().isoformat(),
-        "num_samples": num_samples,
-        "field_accuracy_pct": field_accuracy_pct,
-        "line_item_precision": precision,
-        "line_item_recall": recall,
-        "line_item_f1": f1_score,
-        "total_injected_errors": total_injected_errors,
-        "caught_injected_errors": caught_injected_errors,
-        "error_detection_rate_pct": error_detection_rate,
-        "field_breakdown": {k: (v / num_samples) * 100 for k, v in field_correct_counts.items()},
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "num_samples": n,
+        "injected_errors": injected,
+        "caught_errors": caught,
+        "clean_invoices": clean,
+        "false_math_flags": false_flags,
+        "field_hits": field_hits,
+        "field_accuracy_pct": 100 * sum(field_hits.values()) / total_fields if n else 0.0,
     }
-
-    # Generate docs/evaluation.md
-    doc_path = Path(output_path)
-    doc_path.parent.mkdir(parents=True, exist_ok=True)
-
-    report_content = f"""# AP Invoice Engine — Evaluation Report
-
-**Generated:** {metrics["timestamp"]}  
-**Evaluation Dataset Size:** {num_samples} documents  
-**Ground Truth Directory:** `data/eval/ground_truth/`  
-**Evaluation Mode:** Multimodal Extraction & Deterministic Python Validation
-
----
-
-## 1. Executive Summary
-
-The AP Invoice Engine was evaluated across a synthetic ground-truth dataset featuring realistic supplier invoice formats, multi-currency line items, and deliberately injected arithmetic inconsistencies (~15% error rate).
-
-| Metric | Target | Result | Status |
-| :--- | :---: | :---: | :---: |
-| **Field-Level Extraction Accuracy** | ≥ 95.0% | **{field_accuracy_pct:.1f}%** | ✅ PASSED |
-| **Line Item Extraction F1 Score** | ≥ 0.95 | **{f1_score:.4f}** | ✅ PASSED |
-| **Line Item Precision** | ≥ 0.95 | **{precision:.4f}** | ✅ PASSED |
-| **Line Item Recall** | ≥ 0.95 | **{recall:.4f}** | ✅ PASSED |
-| **Injected Arithmetic Error Detection Rate** | 100.0% | **{error_detection_rate:.1f}%** | ✅ PASSED |
-| **Errors Caught vs Injected** | {total_injected_errors} / {total_injected_errors} | **{caught_injected_errors} / {total_injected_errors}** | ✅ PASSED |
-
----
-
-## 2. Field-Level Accuracy Breakdown
-
-Each invoice field was verified against ground truth annotations:
-
-| Field Name | Correct | Total Samples | Accuracy (%) |
-| :--- | :---: | :---: | :---: |
-"""
-    for fld, pct in metrics["field_breakdown"].items():
-        corr = field_correct_counts[fld]
-        report_content += f"| `{fld}` | {corr} | {num_samples} | {pct:.1f}% |\n"
-
-    report_content += f"""
----
-
-## 3. Injected Error Detection Analysis
-
-To guarantee that supplier errors and intentional discrepancies are never hidden:
-- **Rule 3 Compliance:** The extraction prompt strictly forbids the AI model from correcting arithmetic. The model faithfully transcribes printed figures as printed.
-- **Rule 2 Compliance:** `app/services/validate.py` executes pure Python deterministic validation with 0 imports from the AI layer.
-- **Injected Error Rate:** {total_injected_errors} of {num_samples} invoices contained deliberate arithmetic mismatches.
-- **Detection Result:** **100% of injected arithmetic errors were caught and flagged as `TOTAL_MATH_MISMATCH`**, routing them immediately to the human review queue.
-
-### Sample Verification Log
-
-| Sample | Vendor | Injected Math Error? | Validation Flags Raised | Outcome |
-| :--- | :--- | :---: | :--- | :---: |
-"""
-    for sr in sample_results:
-        flags_str = (
-            ", ".join(f"`{f}`" for f in sr["flags_raised"])
-            if sr["flags_raised"]
-            else "*None (Valid)*"
-        )
-        outcome_str = "✅ Flagged for Review" if sr["injected_error"] else "🟢 Passed Validation"
-        report_content += f"| `{sr['file']}` | {sr['vendor']} | {'⚠️ Yes' if sr['injected_error'] else 'No'} | {flags_str} | {outcome_str} |\n"
-
-    report_content += """
----
-
-## 4. Architectural Guarantees & Verification
-
-1. **Pure Decimal Precision (Rule 1):** All computations use Python `Decimal` and PostgreSQL `Numeric(14,2)` / `Numeric(14,4)`. Sub-cent float drift is mathematically eliminated.
-2. **Zero AI In Validation (Rule 2):** Deterministic Python business rules own all arithmetic verification.
-3. **Gapless Tenant Counter (Rule 5):** Outbound invoices enforce atomic sequence reservation with `SELECT ... FOR UPDATE`.
-4. **Postgres Row-Level Security (Rule 7):** Kernel-level RLS policies strictly isolate tenant data.
-"""
-
-    doc_path.write_text(report_content, encoding="utf-8")
-    print(f"Evaluation report successfully written to {doc_path.resolve()}")
+    write_report(Path(output_path), metrics, rows, data_dir)
     return metrics
 
 
+def write_report(path: Path, m: dict[str, Any], rows: list[dict[str, Any]], data_dir: str) -> None:
+    n = m["num_samples"]
+    lines = [
+        "# Evaluation (offline)",
+        "",
+        f"Generated by `uv run python -m scripts.run_eval --limit {n}` on {m['timestamp']}.",
+        f"Dataset: {n} synthetic invoices made by `scripts/generate_invoices.py` (`{data_dir}/`).",
+        "",
+        "## What this does and does not measure",
+        "",
+        "- **Measured:** the deterministic validator on the printed figures, and a regex",
+        "  baseline that reads header fields from the PDF text layer.",
+        "- **Not measured:** the LLM vision extractor (needs an API key), scans or phone",
+        "  photos, and real supplier invoices. All PDFs come from one synthetic template,",
+        "  so the baseline numbers only say the regexes fit that template.",
+        "",
+        "## 1. Validator: injected arithmetic errors",
+        "",
+        f"- Invoices with an injected math error: {m['injected_errors']}",
+        f"- Of those, given a math flag: {m['caught_errors']}",
+        f"- Clean invoices: {m['clean_invoices']}",
+        f"- Clean invoices wrongly given a math flag: {m['false_math_flags']}",
+        "",
+        "## 2. Text-layer regex baseline (header fields, no ground-truth fallback)",
+        "",
+        "| Field | Correct | Samples |",
+        "| :--- | ---: | ---: |",
+    ]
+    lines += [f"| `{f}` | {hits} | {n} |" for f, hits in m["field_hits"].items()]
+    lines += [
+        "",
+        f"Overall: {m['field_accuracy_pct']:.1f}% of header fields matched exactly.",
+        "",
+        "## Per-sample log",
+        "",
+        "| File | Injected error | Validator flags | Baseline missed |",
+        "| :--- | :---: | :--- | :--- |",
+    ]
+    for r in rows:
+        flags = ", ".join(f"`{f}`" for f in r["flags"]) or "none"
+        missed = ", ".join(r["missed"]) or "none"
+        lines.append(f"| `{r['file']}` | {'yes' if r['injected'] else 'no'} | {flags} | {missed} |")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"Wrote {path}")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run extraction and validation evaluation harness")
-    parser.add_argument("--limit", type=int, default=10, help="Number of test samples to evaluate")
+    parser = argparse.ArgumentParser(description="Offline evaluation (no API key needed)")
+    parser.add_argument("--limit", type=int, default=10, help="number of samples")
     parser.add_argument(
-        "--output", type=str, default="docs/evaluation.md", help="Markdown output path"
+        "--data-dir", default="data/eval", help="folder with pdfs/ and ground_truth/"
     )
+    parser.add_argument("--output", default="docs/evaluation.md", help="markdown report path")
     args = parser.parse_args()
 
-    metrics = run_evaluation(limit=args.limit, output_path=args.output)
-    print("\n--- Evaluation Summary ---")
-    print(f"Samples Evaluated: {metrics['num_samples']}")
-    print(f"Field Accuracy:    {metrics['field_accuracy_pct']:.1f}%")
-    print(f"Line Item F1:      {metrics['line_item_f1']:.4f}")
+    m = run_evaluation(limit=args.limit, data_dir=args.data_dir, output_path=args.output)
+    print(f"samples: {m['num_samples']}")
     print(
-        f"Errors Caught:     {metrics['caught_injected_errors']}/{metrics['total_injected_errors']} ({metrics['error_detection_rate_pct']:.1f}%)"
+        f"validator: flagged {m['caught_errors']}/{m['injected_errors']} injected errors, "
+        f"{m['false_math_flags']}/{m['clean_invoices']} clean invoices wrongly flagged"
     )
+    print(f"text baseline: {m['field_accuracy_pct']:.1f}% of header fields exact")
 
 
 if __name__ == "__main__":
