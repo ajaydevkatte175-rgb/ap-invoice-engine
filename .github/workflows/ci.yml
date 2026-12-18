@@ -8,6 +8,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # The invoice-numbering tests need a real Postgres for row locking.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: devpassword
+          POSTGRES_DB: invoicedb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d invoicedb"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGPASSWORD: devpassword
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -18,7 +32,11 @@ jobs:
         run: |
           uv run ruff check .
           uv run ruff format --check .
-      - name: Unit tests (no API key)
+      - name: Migrate test database
+        run: |
+          psql -h localhost -U postgres -d invoicedb -f scripts/init_db.sql
+          uv run alembic upgrade head
+      - name: Tests (no API key)
         run: uv run pytest -q
 
   smoke:
