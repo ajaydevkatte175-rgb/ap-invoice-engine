@@ -9,6 +9,7 @@ import uuid
 
 import structlog
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.outbound import InvoiceCounter, TenantProfile
@@ -27,7 +28,16 @@ async def next_invoice_number(
     Uses `SELECT ... FOR UPDATE` on `invoice_counters` to prevent race conditions
     under concurrent requests, ensuring strict monotonicity and no skipped numbers.
     """
-    # 1. Acquire exclusive row lock on the tenant's counter
+    # 1. Make sure the counter row exists. A plain "SELECT, then INSERT if missing"
+    #    races on a tenant's first invoice: two requests both find no row and both
+    #    insert, and one hits the unique constraint. ON CONFLICT DO NOTHING avoids it.
+    await session.execute(
+        pg_insert(InvoiceCounter)
+        .values(id=uuid.uuid4(), tenant_id=tenant_id, series=series, current_value=0)
+        .on_conflict_do_nothing(index_elements=["tenant_id", "series"])
+    )
+
+    # 2. Lock the row; concurrent callers wait here until we commit.
     stmt = (
         select(InvoiceCounter)
         .where(
@@ -36,37 +46,18 @@ async def next_invoice_number(
         )
         .with_for_update()
     )
-    result = await session.execute(stmt)
-    counter = result.scalar_one_or_none()
+    counter = (await session.execute(stmt)).scalar_one()
+    counter.current_value += 1
+    await session.flush()
+    next_val = counter.current_value
+    logger.info(
+        "Reserved invoice number",
+        tenant_id=str(tenant_id),
+        series=series,
+        value=next_val,
+    )
 
-    if counter is None:
-        # Initialize counter row for this tenant & series
-        counter = InvoiceCounter(
-            tenant_id=tenant_id,
-            series=series,
-            current_value=1,
-        )
-        session.add(counter)
-        await session.flush()
-        next_val = 1
-        logger.info(
-            "Initialized new invoice counter",
-            tenant_id=str(tenant_id),
-            series=series,
-            initial_value=next_val,
-        )
-    else:
-        counter.current_value += 1
-        await session.flush()
-        next_val = counter.current_value
-        logger.info(
-            "Incremented invoice counter",
-            tenant_id=str(tenant_id),
-            series=series,
-            new_value=next_val,
-        )
-
-    # 2. Determine invoice prefix
+    # 3. Determine invoice prefix
     if prefix is None:
         profile_stmt = select(TenantProfile.invoice_prefix).where(
             TenantProfile.tenant_id == tenant_id
