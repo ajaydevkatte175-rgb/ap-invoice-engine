@@ -33,7 +33,7 @@ tab_spend, tab_drift, tab_duplicates, tab_aging = st.tabs(
 with tab_spend:
     st.subheader("Spend by Vendor & Currency")
     try:
-        vendors_data = client.get_insights_vendors().get("vendors", [])
+        vendors_data = client.get_insights_vendors().get("items", [])
         if vendors_data:
             df_vendors = pd.DataFrame(vendors_data)
             # Numeric conversion
@@ -78,19 +78,20 @@ with tab_spend:
     st.markdown("---")
     st.subheader("Monthly Spend Trend")
     try:
-        trend_data = client.get_insights_trend().get("trend", [])
+        trend_data = client.get_insights_trend().get("items", [])
         if trend_data:
             df_trend = pd.DataFrame(trend_data)
             df_trend["total_spend"] = pd.to_numeric(df_trend["total_spend"], errors="coerce")
-            df_trend["month"] = df_trend["month"].astype(str)
+            df_trend["period"] = df_trend["period"].astype(str)
 
             fig_trend = px.line(
                 df_trend,
-                x="month",
+                x="period",
                 y="total_spend",
+                color="currency",
                 markers=True,
                 title="Month-over-Month Accounts Payable Spend",
-                labels={"month": "Month", "total_spend": "Spend Volume"},
+                labels={"period": "Month", "total_spend": "Spend Volume"},
             )
             fig_trend.update_layout(template="plotly_white")
             st.plotly_chart(fig_trend, use_container_width=True)
@@ -109,13 +110,15 @@ with tab_drift:
     )
 
     try:
-        drift_data = client.get_insights_price_drift(min_invoices=3).get("price_drift", [])
+        drift_data = client.get_insights_price_drift(min_invoices=3).get("items", [])
         if drift_data:
             df_drift = pd.DataFrame(drift_data)
             df_drift["min_unit_price"] = pd.to_numeric(df_drift["min_unit_price"], errors="coerce")
             df_drift["max_unit_price"] = pd.to_numeric(df_drift["max_unit_price"], errors="coerce")
             df_drift["avg_unit_price"] = pd.to_numeric(df_drift["avg_unit_price"], errors="coerce")
-            df_drift["price_variance"] = pd.to_numeric(df_drift["price_variance"], errors="coerce")
+            df_drift["percentage_drift"] = pd.to_numeric(
+                df_drift["percentage_drift"], errors="coerce"
+            )
 
             fig_drift = px.bar(
                 df_drift,
@@ -148,16 +151,16 @@ with tab_duplicates:
     )
 
     try:
-        dup_data = client.get_insights_duplicates().get("duplicates", [])
+        dup_data = client.get_insights_duplicates().get("exact_duplicates", [])
         if dup_data:
             st.warning(
                 f"⚠️ Found {len(dup_data)} potential duplicate invoice clusters requiring attention!"
             )
-            for cluster in dup_data:
+            for idx, cluster in enumerate(dup_data):
                 vendor = cluster.get("vendor_name", "Unknown")
                 inv_num = cluster.get("invoice_number", "Unknown")
                 count = cluster.get("duplicate_count", 2)
-                tot = format_currency(cluster.get("total_amount"))
+                tot = format_currency(cluster.get("amount"), cluster.get("currency", "USD"))
 
                 with st.expander(
                     f"⚠️ {vendor} - Invoice #{inv_num} ({count} duplicate entries, {tot})",
@@ -167,7 +170,7 @@ with tab_duplicates:
                     st.write(f"**Invoice Number:** {inv_num}")
                     st.write(f"**Vendor:** {vendor}")
                     st.write(f"**Sample Total:** {tot}")
-                    if st.button("Review Invoices in Directory", key=f"dup_{inv_num}"):
+                    if st.button("Review Invoices in Directory", key=f"dup_{idx}"):
                         st.switch_page("pages/2_📚_Invoices.py")
         else:
             st.success("🟢 No logical duplicate invoices detected across your account.")
@@ -183,7 +186,7 @@ with tab_aging:
     with col_ag:
         st.subheader("Payment Aging Distribution")
         try:
-            aging_data = client.get_insights_aging().get("aging", [])
+            aging_data = client.get_insights_aging().get("buckets", [])
             if aging_data:
                 df_aging = pd.DataFrame(aging_data)
                 df_aging["total_amount"] = pd.to_numeric(df_aging["total_amount"], errors="coerce")
@@ -209,18 +212,20 @@ with tab_aging:
     with col_vq:
         st.subheader("Supplier Quality & Error Rate")
         try:
-            vq_data = client.get_insights_vendor_quality().get("vendor_quality", [])
+            vq_data = client.get_insights_vendor_quality().get("items", [])
             if vq_data:
                 df_vq = pd.DataFrame(vq_data)
-                df_vq["error_rate_pct"] = pd.to_numeric(df_vq["error_rate_pct"], errors="coerce")
+                df_vq["error_rate_percent"] = pd.to_numeric(
+                    df_vq["error_rate_percent"], errors="coerce"
+                )
 
                 fig_vq = px.bar(
                     df_vq,
                     x="vendor_name",
-                    y="error_rate_pct",
+                    y="error_rate_percent",
                     title="Supplier Invoice Validation Error Rate (%)",
-                    labels={"vendor_name": "Supplier", "error_rate_pct": "Error Rate %"},
-                    color="error_rate_pct",
+                    labels={"vendor_name": "Supplier", "error_rate_percent": "Error Rate %"},
+                    color="error_rate_percent",
                     color_continuous_scale="Reds",
                 )
                 fig_vq.update_layout(xaxis_tickangle=-30, template="plotly_white")
