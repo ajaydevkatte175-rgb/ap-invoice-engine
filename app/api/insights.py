@@ -119,7 +119,7 @@ async def get_insights_vendors(
     tenant_id: uuid.UUID = Depends(tenant_dependency),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Spend metrics strictly grouped by vendor AND currency (Rule from AGENTS.md)."""
+    """Spend per vendor, grouped by currency so amounts in different currencies are never summed."""
     await db.execute(text(f"SET LOCAL app.current_tenant = '{tenant_id}'"))
 
     stmt = text(
